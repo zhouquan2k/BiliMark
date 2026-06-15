@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "BiliMark",
+  "version": "0.1.0",
+  "description": "AI-powered outline panel for Bilibili knowledge videos",
+  "permissions": ["tabs", "scripting"],
+  "host_permissions": [
+    "*://*.bilibili.com/*",
+    "*://gemini.google.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.bilibili.com/*"],
+      "js": ["bilibili.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["*://gemini.google.com/*"],
+      "js": ["gemini-main.js"],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["*://gemini.google.com/*"],
+      "js": ["gemini.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "BiliMark"
+  }
+}
