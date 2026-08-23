@@ -5,9 +5,9 @@
  */
 import {
     type DomChatProvider,
-    DOM_CHAT_SELECTORS,
     describePageState,
     findEnabledSendButton,
+    findSendButton,
     findInput,
     isGenerating,
     readLatestReply,
@@ -73,16 +73,33 @@ export async function injectPrompt(
         };
     }
 
-    setInputText(inputEl, prompt);
+    let activeInput = inputEl;
+    let injectionRetried = false;
+    let lastWriteAt = Date.now();
+    setInputText(activeInput, prompt);
 
-    const sendBtn = await waitFor(() => findEnabledSendButton(doc, provider), sendButtonWaitMs, pollIntervalMs);
+    const sendBtn = await waitFor(() => {
+        const currentInput = findInput(doc, provider);
+        const editorText = (currentInput?.textContent ?? '').trim();
+        // 新版 Gemini 会在输入框刚挂载完的一个渲染周期内替换 editor 节点。
+        // 重新定位后只重试一次，既覆盖该竞态，也避免重复写入 prompt。
+        if (currentInput && !injectionRetried
+            && (currentInput !== activeInput || (editorText.length === 0 && Date.now() - lastWriteAt >= pollIntervalMs))) {
+            activeInput = currentInput;
+            injectionRetried = true;
+            lastWriteAt = Date.now();
+            setInputText(activeInput, prompt);
+            return null;
+        }
+        return findEnabledSendButton(doc, provider);
+    }, sendButtonWaitMs, pollIntervalMs);
     if (!sendBtn) {
         // 区分三种失败：选择器没命中 / 命中但 disabled / 编辑器为空（注入没生效）。
-        const rawBtn = doc.querySelector<HTMLButtonElement>(DOM_CHAT_SELECTORS[provider].sendButton);
-        const editorText = (inputEl.textContent ?? '').trim();
+        const rawBtn = findSendButton(doc, provider);
+        const editorText = (findInput(doc, provider)?.textContent ?? '').trim();
         const diag = rawBtn
-            ? `button present but disabled (disabled=${rawBtn.disabled} aria-disabled=${rawBtn.getAttribute('aria-disabled')}); editorChars=${editorText.length}`
-            : `button selector matched nothing; editorChars=${editorText.length}`;
+            ? `button present but disabled (disabled=${rawBtn instanceof HTMLButtonElement ? rawBtn.disabled : 'n/a'} aria-disabled=${rawBtn.getAttribute('aria-disabled')}); editorChars=${editorText.length}; injectionRetried=${injectionRetried}`
+            : `button selector matched nothing; editorChars=${editorText.length}; injectionRetried=${injectionRetried}`;
         return {
             ok: false,
             stage: 'send-button-unavailable',

@@ -35,9 +35,11 @@ export const DOM_CHAT_SELECTORS: Record<DomChatProvider, DomChatSelectors> = {
         responseBubble: '[data-message-author-role="assistant"]'
     },
     gemini: {
-        input: 'rich-textarea .ql-editor[contenteditable="true"]',
+        // Gemini 2026-08 的简化输入框会同时保留 Quill 的 class，但新增了
+        // .new-input-ui；把它放在前面，避免页面过渡时选中已隐藏的旧编辑器。
+        input: 'rich-textarea .ql-editor.new-input-ui[contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"]',
         // 语言无关优先用 .send-button 类，再回退到各语言 aria-label。
-        sendButton: 'button.send-button, button[aria-label="Send message"], button[aria-label*="Send" i], button[aria-label*="发送"], button[mattooltip*="Send" i]',
+        sendButton: 'button.send-button, button[aria-label="Send message"], button[aria-label*="Send" i], button[aria-label*="发送"], button[mattooltip*="Send" i], [role="button"][aria-label*="Send" i], [role="button"][aria-label*="发送"]',
         stopButton: 'button.stop, button[aria-label="Stop response"], button[aria-label*="Stop" i], button[aria-label*="停止"]',
         // 与历史抓取一致的权威 assistant 选择器（GeminiHistoryConfigLoader）。
         responseBubble: '[data-test-id="model-response"], model-response'
@@ -57,7 +59,20 @@ export const DOM_CHAT_SELECTORS: Record<DomChatProvider, DomChatSelectors> = {
 };
 
 export function findInput(doc: Document, provider: DomChatProvider): HTMLElement | null {
-    return doc.querySelector<HTMLElement>(DOM_CHAT_SELECTORS[provider].input);
+    const candidates = Array.from(doc.querySelectorAll<HTMLElement>(DOM_CHAT_SELECTORS[provider].input));
+    if (provider !== 'gemini') return candidates[0] ?? null;
+
+    // Gemini 在路由切换/输入框重挂载期间可能短暂保留隐藏的旧 rich-textarea。
+    // 只向当前可见、仍连接到文档的编辑器写入，避免文本写进已被 Angular 丢弃的节点。
+    return candidates.find(isUsableGeminiEditor) ?? null;
+}
+
+function isUsableGeminiEditor(el: HTMLElement): boolean {
+    if (!el.isConnected || el.closest('[hidden], [aria-hidden="true"]')) return false;
+    const view = el.ownerDocument.defaultView;
+    if (!view) return true;
+    const style = view.getComputedStyle(el);
+    return style.display !== 'none' && style.visibility !== 'hidden';
 }
 
 /**
@@ -67,14 +82,14 @@ export function findInput(doc: Document, provider: DomChatProvider): HTMLElement
  *   selectAll → delete → insertText，纯用 execCommand，避免 Electron 隔离上下文
  *   中 window.getSelection() 跨 world 边界失效导致 insertText 前无有效选区的问题。
  */
-export function setInputText(inputEl: HTMLElement, prompt: string): void {
+export function setInputText(inputEl: HTMLElement, prompt: string): boolean {
     const doc = inputEl.ownerDocument;
     inputEl.focus();
 
     if (typeof HTMLTextAreaElement !== 'undefined' && inputEl instanceof HTMLTextAreaElement) {
         inputEl.value = prompt;
         inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-        return;
+        return (inputEl.value ?? '').length > 0;
     }
 
     // Quill（Gemini）：优先用页面内 Quill 实例 API 直接写入。
@@ -84,7 +99,7 @@ export function setInputText(inputEl: HTMLElement, prompt: string): void {
     // 它不受「后台/隐藏标签页、无焦点、Quill reconcile 竞态」影响——后者会让 DOM 有文字但
     // 模型仍为空、发送按钮始终不渲染（线上 send-button-unavailable 的真因）。
     // 注意：__quill 只有 MAIN world（页面上下文）能访问，故注入脚本必须跑在 MAIN world。
-    if (trySetViaQuill(inputEl, prompt)) return;
+    if (trySetViaQuill(inputEl, prompt)) return true;
 
     // ContentEditable（ProseMirror/tiptap/Quill）：
     // 1. execCommand('selectAll') 选中现有内容
@@ -97,13 +112,14 @@ export function setInputText(inputEl: HTMLElement, prompt: string): void {
         // execCommand 在「后台 / 未聚焦标签页」中会静默失败（返回 false）且不抛错——
         // Chrome 扩展把 Gemini 开在 active:false 的后台标签页里正属此列。仅凭返回值不够，
         // 必须回读实际内容：execCommand 报成功但编辑器仍为空时，照样走下面的 DOM 直写兜底。
-        if (inserted && (inputEl.textContent ?? '').trim().length > 0) return;
+        if (inserted && (inputEl.textContent ?? '').trim().length > 0) return true;
     }
 
     // 兜底：直接构造「单块 + 软换行」DOM（不依赖焦点 / execCommand，后台标签页同样可靠）。
     // 形状与 insertLineBreak 等价：一个块级元素内用 <br> 软换行，Quill reconcile 完整保留
     // （多个块级元素会被 Quill 丢弃除首块外的正文，故必须单块——见 insertContentEditableText 注释）。
     writeContentEditableDom(inputEl, prompt);
+    return (inputEl.textContent ?? '').trim().length > 0;
 }
 
 /**
@@ -152,6 +168,14 @@ function writeContentEditableDom(inputEl: HTMLElement, prompt: string): void {
         if (line !== '') block.appendChild(doc.createTextNode(line));
     });
     if (!block.hasChildNodes()) block.appendChild(doc.createElement('br'));
+    // 新版 Gemini 的 simplified input 会在 beforeinput 时更新 Angular 表单状态；
+    // 仅在替换 DOM 后发 input 会被下一次 reconcile 覆盖为空。
+    inputEl.dispatchEvent(new InputEvent('beforeinput', {
+        bubbles: true,
+        cancelable: true,
+        inputType: 'insertText',
+        data: prompt
+    }));
     inputEl.replaceChildren(block);
     inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: prompt }));
 }
@@ -185,14 +209,27 @@ function insertContentEditableText(doc: Document, prompt: string): boolean {
     return ok;
 }
 
+/** 找到当前页面里的发送控件（Gemini 新版也可能用 role=button 渲染）。 */
+export function findSendButton(doc: Document, provider: DomChatProvider): HTMLElement | null {
+    const candidates = Array.from(doc.querySelectorAll<HTMLElement>(DOM_CHAT_SELECTORS[provider].sendButton));
+    return candidates.find((candidate) => {
+        if (!candidate.isConnected || candidate.closest('[hidden], [aria-hidden="true"]')) return false;
+        const view = candidate.ownerDocument.defaultView;
+        if (!view) return true;
+        const style = view.getComputedStyle(candidate);
+        return style.display !== 'none' && style.visibility !== 'hidden';
+    }) ?? null;
+}
+
 /** 找到「可点击」的发送按钮（同时排除 disabled / aria-disabled）。 */
-export function findEnabledSendButton(doc: Document, provider: DomChatProvider): HTMLButtonElement | null {
-    const btn = doc.querySelector<HTMLButtonElement>(DOM_CHAT_SELECTORS[provider].sendButton);
+export function findEnabledSendButton(doc: Document, provider: DomChatProvider): HTMLElement | null {
+    const btn = findSendButton(doc, provider);
     if (!btn) {
         return null;
     }
     const ariaDisabled = btn.getAttribute('aria-disabled') === 'true';
-    return !btn.disabled && !ariaDisabled ? btn : null;
+    const nativeDisabled = btn instanceof HTMLButtonElement && btn.disabled;
+    return !nativeDisabled && !ariaDisabled ? btn : null;
 }
 
 /** 是否仍在生成（停止按钮存在 = 生成中，含联网搜索暂停期）。 */

@@ -4,6 +4,10 @@
 
 BiliMark is a Chrome extension that reads subtitles from Bilibili videos and uses a logged-in Gemini web session to organize them into an expandable, timestamped three-level outline.
 
+## Screenshot
+
+![BiliMark showing an interactive outline beside a Bilibili video](docs/screenshots/screenshot.png)
+
 ## Features
 
 - Fetches video subtitles and shows them in a side panel
