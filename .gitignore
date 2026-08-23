@@ -1,2 +1,7 @@
 packages/extension/dist
 packages/extension/test-results
+.DS_Store
+.env
+.env.*
+!.env.example
+playwright-report
